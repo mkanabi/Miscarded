@@ -1,267 +1,438 @@
-import React, { useEffect, useState, useContext } from 'react';
+import { useEffect, useState, useContext, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { firestore } from '../firebase';
-import { doc, updateDoc, onSnapshot, collection, getDocs, arrayRemove, deleteDoc, getDoc } from 'firebase/firestore';
+import { onSnapshot } from 'firebase/firestore';
 import { LanguageContext } from '../LanguageContext';
 import translations from '../translations';
+import audioManager from '../audioManager';
+import { useFlashMessage } from '../utils/useFlashMessage';
+import { getCategories, pickPair } from '../data/words';
+import PlayerList, { Avatar } from './PlayerList';
+import {
+  GameError,
+  VOTE_SECONDS,
+  castVote,
+  clearGameStorage,
+  dealRound,
+  describeEvent,
+  endGame,
+  gameRef,
+  leaveGame,
+  parseCustomWords,
+  revealRound,
+  shuffle,
+  startVoting,
+} from '../utils/game';
 
-const Game = ({ userName: propUserName }) => {
-  const { gameCode } = useParams() || { gameCode: localStorage.getItem('gameCode') };
+const MIN_CUSTOM_WORDS = 5;
+
+const Game = () => {
+  const { gameCode } = useParams();
   const navigate = useNavigate();
-  const [players, setPlayers] = useState([]);
-  const [host, setHost] = useState('');
-  const [words, setWords] = useState([]);
-  const [categories, setCategories] = useState([]);
+  const userName = localStorage.getItem('userName');
+  const [game, setGame] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('random');
   const [customWords, setCustomWords] = useState('');
-  const [assignedWords, setAssignedWords] = useState([]);
-  const [myWord, setMyWord] = useState('');
-  const [message, setMessage] = useState('');
+  const [blankMode, setBlankMode] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, flash] = useFlashMessage();
   const { language } = useContext(LanguageContext);
-  const userName = propUserName || localStorage.getItem('userName');
+  const t = translations[language];
+  const tRef = useRef(t);
+  tRef.current = t;
+  const leaving = useRef(false);
+  const autoDealing = useRef(false);
+  const lastEventAt = useRef(Date.now());
+
+  const players = game?.players || [];
+  const host = game?.host || '';
+  const words = game?.words || [];
+  const phase = game?.phase || 'clue';
+  const votes = game?.votes || {};
+  const scores = game?.scores || {};
+  const result = game?.result || null;
+  const isHost = host === userName;
+  const me = words.find((w) => w.uid === userName);
+  const isBlankMisCarded = Boolean(me?.odd && me.word === null);
+  const myWord = me?.word || '';
+  const dealt = words.length > 0;
+  const categories = getCategories(language);
 
   useEffect(() => {
-    const fetchCategories = async () => {
-      let categoriesCollection;
-      if (language === 'ar') {
-        categoriesCollection = collection(firestore, 'arabic_categories');
-      } else if (language === 'ku') {
-        categoriesCollection = collection(firestore, 'kurdish_categories');
-      } else {
-        categoriesCollection = collection(firestore, 'categories');
-      }
+    if (!userName) {
+      navigate(`/join/${gameCode}`);
+      return undefined;
+    }
 
-      const categoriesSnapshot = await getDocs(categoriesCollection);
-      const categoriesList = categoriesSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-      setCategories(categoriesList);
+    let leaveTimer = null;
+    const unsubscribe = onSnapshot(
+      gameRef(gameCode),
+      (snap) => {
+        if (leaving.current) return;
+        if (!snap.exists() || snap.data().status === 'ended') {
+          clearGameStorage(gameCode);
+          setGame((g) => (g ? { ...g, status: 'ended', words: [] } : g));
+          flash(tRef.current.gameEnded);
+          leaveTimer = setTimeout(() => navigate('/choose'), 2500);
+          return;
+        }
+        const data = snap.data();
+        if (!(data.players || []).includes(userName)) {
+          clearGameStorage(gameCode);
+          navigate(`/join/${gameCode}`);
+          return;
+        }
+        if (data.status === 'waiting') {
+          navigate(`/lobby/${gameCode}`);
+          return;
+        }
+        setGame(data);
+        if (data.event && data.event.at > lastEventAt.current) {
+          lastEventAt.current = data.event.at;
+          switch (data.event.type) {
+            case 'shuffled':
+              if (navigator.vibrate) navigator.vibrate(60);
+              audioManager.play('deal');
+              if (data.starter === userName) setTimeout(() => audioManager.play('yourTurn'), 450);
+              break;
+            case 'voting':
+              audioManager.play('voteStart');
+              break;
+            case 'reveal':
+              audioManager.play('drumroll');
+              audioManager.play(data.result?.caught ? 'caught' : 'escaped', 0.75);
+              break;
+            case 'left':
+            case 'newHost':
+              audioManager.play('leave');
+              break;
+            default:
+          }
+          const text = describeEvent(data.event, tRef.current);
+          if (text) flash(text);
+        }
+      },
+      (error) => {
+        console.error('Game listener error:', error);
+        flash(tRef.current.connectionError);
+      },
+    );
+
+    return () => {
+      clearTimeout(leaveTimer);
+      unsubscribe();
     };
+  }, [gameCode, userName, navigate, flash]);
 
-    fetchCategories().catch(console.error);
-  }, [language]);
-
-  useEffect(() => {
-    const gameRef = doc(firestore, 'games', gameCode);
-
-    const unsubscribe = onSnapshot(gameRef, (doc) => {
-      if (doc.exists()) {
-        const data = doc.data();
-        setPlayers(data.players);
-        setHost(data.host);
-        setWords(data.words);
-        console.log(data.status);
-        const playerState = data.playersState?.[userName];
-        if (playerState) {
-          setMyWord(playerState.word);
-        }
-
-        if (data.status === 'started') {
-          navigate(`/game/${gameCode}`, { state: { userName } });
-        } else if (data.status === 'ended') {
-          setMessage(translations[language].hostEndedGame);
-          setTimeout(() => {
-            navigate('/choose');
-          }, 3000);
-        }
-
-        if (data.message) {
-          setMessage(data.message);
-          setTimeout(() => setMessage(''), 3000);
-        }
-      }
-    });
-
-    return () => unsubscribe();
-  }, [gameCode, userName, navigate, language]);
-
-  const updatePlayerState = async (userName, word) => {
-    const gameRef = doc(firestore, 'games', gameCode);
-    await updateDoc(gameRef, {
-      [`playersState.${userName}`]: {
-        word: word,
-        isHost: userName === host,
-      }
-    });
-  };
-
-  const assignWords = async () => {
-    let wordsList;
-    if (selectedCategory === 'custom') {
-      wordsList = customWords.split(' ').map(word => word.trim());
-      if (wordsList.length < 5) {
-        throw new Error(translations[language].minFiveWords);
-      }
+  const deal = async (choice) => {
+    let round;
+    if (choice === 'custom') {
+      const list = parseCustomWords(customWords);
+      if (list.length < MIN_CUSTOM_WORDS) throw new GameError('minFiveWords');
+      const [majorityWord, oddWord] = shuffle(list);
+      round = { majorityWord, oddWord, category: { emoji: '✏️', name: t.custom }, key: null };
     } else {
-      let selectedCat;
-      if (selectedCategory === 'random') {
-        selectedCat = categories[Math.floor(Math.random() * categories.length)];
-      } else {
-        selectedCat = categories.find(cat => cat.id === selectedCategory);
-      }
-      wordsList = selectedCat.words;
+      round = pickPair(categories, choice, game?.usedPairs || []);
+      if (!round) throw new GameError('noCategories');
     }
-
-    if (players.length < 2) {
-      throw new Error(translations[language].notEnoughPlayers);
-    }
-
-    const shuffledWords = wordsList.sort(() => 0.5 - Math.random());
-    const sameWord = shuffledWords[0];
-    const differentWord = shuffledWords[1];
-
-    const oddPlayerIndex = Math.floor(Math.random() * players.length);
-
-    const newAssignedWords = players.map((player, index) => ({
-      uid: player,
-      word: index === oddPlayerIndex ? differentWord : sameWord,
-    }));
-
-    setAssignedWords(newAssignedWords);
-    await updateDoc(doc(firestore, 'games', gameCode), {
-      words: newAssignedWords,
-    });
-
-    newAssignedWords.forEach(async (assignedWord) => {
-      await updatePlayerState(assignedWord.uid, assignedWord.word);
+    await dealRound(gameCode, {
+      majorityWord: round.majorityWord,
+      oddWord: round.oddWord,
+      category: round.category,
+      pairKey: round.key,
+      blank: blankMode,
     });
   };
 
-  const shuffleWords = async () => {
-    try {
-      await assignWords();
-      setMessage(translations[language].wordsShuffled);
-      setTimeout(() => setMessage(''), 3000);
-    } catch (error) {
-      console.error('Error shuffling words:', error);
-      setMessage(error.message || translations[language].shuffleError);
-      setTimeout(() => setMessage(''), 3000);
-    }
+  const showError = (error) => {
+    if (!(error instanceof GameError)) console.error(error);
+    audioManager.playFail();
+    flash(t[error.message] || t.shuffleError);
   };
 
-  const startGame = async () => {
-    try {
-      const gameRef = doc(firestore, 'games', gameCode);
-      const gameDoc = await getDoc(gameRef);
+  // A fresh game has no words yet: the host deals the first round automatically.
+  useEffect(() => {
+    if (!isHost || game?.status !== 'started' || dealt || autoDealing.current) return;
+    autoDealing.current = true;
+    deal('random')
+      .catch(showError)
+      .finally(() => {
+        autoDealing.current = false;
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHost, game?.status, dealt]);
 
-      if (gameDoc.exists() && gameDoc.data().status !== 'started') {
-        await assignWords();
-        await updateDoc(gameRef, {
-          status: 'started',
-        });
+  // ---- Voting countdown ----
+  // Each phone counts down from the moment it sees voting start. When time is up the host's phone
+  // reveals the round; everyone else's phone does it 2s later as a backup (e.g. host's screen is locked).
+  const [voteLeftMs, setVoteLeftMs] = useState(VOTE_SECONDS * 1000);
+  const voteLeft = Math.ceil(voteLeftMs / 1000);
+  const votingKey = phase === 'vote' ? `${game?.round || 0}` : null;
+  useEffect(() => {
+    if (!votingKey) return undefined;
+    const endsAt = Date.now() + VOTE_SECONDS * 1000;
+    const graceMs = isHost ? 0 : 2000;
+    let revealed = false;
+    let lastTick = null;
+    setVoteLeftMs(VOTE_SECONDS * 1000);
+    const timer = setInterval(() => {
+      const leftMs = endsAt - Date.now();
+      setVoteLeftMs(Math.max(0, leftMs));
+      const secs = Math.ceil(leftMs / 1000);
+      if (secs >= 1 && secs <= 3 && secs !== lastTick) {
+        lastTick = secs;
+        audioManager.play('tick', secs);
       }
+      if (leftMs <= -graceMs && !revealed) {
+        revealed = true;
+        clearInterval(timer);
+        revealRound(gameCode).catch((error) => console.error('Auto reveal failed:', error));
+      }
+    }, 100);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [votingKey]);
+
+  const run = async (action, sound) => {
+    if (busy) return;
+    if (sound) audioManager.play(sound);
+    else audioManager.playButtonClick();
+    setBusy(true);
+    try {
+      await action();
     } catch (error) {
-      console.error('Error starting game:', error);
+      showError(error);
+    } finally {
+      setBusy(false);
     }
   };
 
   const exitGame = async () => {
-    const gameRef = doc(firestore, 'games', gameCode);
-    if (players.length <= 3) {
-      try {
-        await updateDoc(doc(firestore, 'games', gameCode), {
-          status: 'ended',
-          message: translations[language].notEnoughPlayersToEnd
-        });
-        setTimeout(async () => {
-          await deleteDoc(doc(firestore, 'games', gameCode));
-          localStorage.removeItem('gameCode');
-          navigate('/choose');
-        }, 3000);
-      } catch (error) {
-        console.error('Error ending game:', error);
-      }
-    } else {
-      if (host === userName) {
-        const remainingPlayers = players.filter(player => player !== userName);
-        await updateDoc(gameRef, {
-          players: arrayRemove(userName),
-          host: remainingPlayers[0],
-          message: `${userName} ${translations[language].exitedGame} ${remainingPlayers[0]} ${translations[language].newHost}`
-        });
-      } else {
-        await updateDoc(gameRef, {
-          players: arrayRemove(userName),
-          message: `${userName} ${translations[language].exitedGame}`
-        });
-      }
-      setTimeout(() => {
-        navigate('/choose');
-      }, 3000);
+    audioManager.playButtonClick();
+    leaving.current = true;
+    try {
+      await leaveGame(gameCode, userName);
+    } catch (error) {
+      console.error('Error leaving game:', error);
     }
+    navigate('/choose');
   };
 
-  const endGame = async () => {
+  const handleEndGame = async () => {
+    audioManager.playButtonClick();
+    leaving.current = true;
     try {
-      await updateDoc(doc(firestore, 'games', gameCode), {
-        status: 'ended',
-        message: translations[language].hostEndedGame
-      });
-      setTimeout(async () => {
-        await deleteDoc(doc(firestore, 'games', gameCode));
-        localStorage.removeItem('gameCode');
-        navigate('/choose');
-      }, 3000);
+      await endGame(gameCode);
     } catch (error) {
       console.error('Error ending game:', error);
     }
+    navigate('/choose');
   };
 
-  useEffect(() => {
-    const initializeGame = async () => {
-      const gameRef = doc(firestore, 'games', gameCode);
-      const gameDoc = await getDoc(gameRef);
-      if (gameDoc.exists() && gameDoc.data().status !== 'started') {
-        await startGame();
-      }
-    };
-
-    if (players.length > 0 && words.length === 0) {
-      initializeGame();
-    }
-  }, [players]);
+  const votedCount = players.filter((p) => votes[p]).length;
+  const myVote = votes[userName];
+  const ranked = [...players].sort((a, b) => (scores[b] || 0) - (scores[a] || 0));
+  const showScores = (game?.round || 0) > 0 && Object.keys(scores).length > 0;
 
   return (
-    <div className="Game">
-      {message && <p className='message'>{message}</p>}
-      <div className="container">
-        <h1 className="word">{myWord}</h1>
-        <div>
-          <h3>{translations[language].playersInGame}</h3>
-          <ul className='players-list'>
-            {players.map((player, index) => (
-              <li key={index}>{player}{player === host && ` (${translations[language].host})`}</li>
-            ))}
-          </ul>
+    <div className="page page--game">
+      {message && <p className="message" role="status">{message}</p>}
+
+      {/* ---- The card ---- */}
+      <section className="word-card-wrap">
+        <div
+          className={`word-card${dealt ? ' is-dealt' : ''}${isBlankMisCarded ? ' word-card--blank' : ''}`}
+          key={`${game?.round || 0}`}
+        >
+          <span className="word-card__corner" aria-hidden="true">?</span>
+          {game?.round > 0 && (
+            <p className="word-card__round">
+              {t.round} {game.round}
+            </p>
+          )}
+          {isBlankMisCarded ? (
+            <>
+              <p className="word-card__word">🤫</p>
+              <p className="word-card__title">{t.youAreMisCarded}</p>
+              <p className="word-card__hint">{t.blendIn}</p>
+            </>
+          ) : (
+            <>
+              <p className="word-card__label">{t.yourWord}</p>
+              <p className="word-card__word">{myWord || t.waitingForWords}</p>
+            </>
+          )}
+          {dealt && game?.category && (
+            <p className="word-card__category">
+              {game.category.emoji} {game.category.name}
+            </p>
+          )}
+          <span className="word-card__corner word-card__corner--bottom" aria-hidden="true">?</span>
         </div>
-        {host === userName && (
-          <div className='host-buttons'>
-            <label>
-              {translations[language].selectCategory}:
-              <select className="comic-select-cat" value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
-                <option value="random">{translations[language].random}</option>
+      </section>
+
+      {/* ---- Round phase ---- */}
+      {dealt && phase === 'clue' && (
+        <section className="card card--phase">
+          <div className="starter">
+            <Avatar name={game.starter || '?'} size="lg" />
+            <p className="starter__text">
+              🎤{' '}
+              <bdi>
+                <strong>{game.starter}</strong>
+              </bdi>{' '}
+              {t.goesFirst}
+            </p>
+          </div>
+          <p className="hint">{t.clueHint}</p>
+          {isHost && (
+            <button className="btn btn--secondary btn--block" disabled={busy} onClick={() => run(() => startVoting(gameCode))}>
+              🗳️ {t.startVoting}
+            </button>
+          )}
+        </section>
+      )}
+
+      {dealt && phase === 'vote' && (
+        <section className="card card--phase">
+          <div className={`countdown${voteLeft <= 3 ? ' countdown--urgent' : ''}`} role="timer" aria-live="off">
+            <span className="countdown__num">{voteLeft}</span>
+            <span
+              className="countdown__bar"
+              style={{ '--progress': voteLeftMs / (VOTE_SECONDS * 1000) }}
+              aria-hidden="true"
+            />
+          </div>
+          <h2 className="subtitle">{t.votePrompt}</h2>
+          <div className="vote-grid">
+            {players
+              .filter((p) => p !== userName)
+              .map((p) => (
+                <button
+                  key={p}
+                  className={`vote-option${myVote === p ? ' is-picked' : ''}`}
+                  aria-pressed={myVote === p}
+                  disabled={busy || voteLeft === 0}
+                  onClick={() => run(() => castVote(gameCode, userName, p), 'vote')}
+                >
+                  <Avatar name={p} />
+                  <span className="vote-option__name" dir="auto">{p}</span>
+                </button>
+              ))}
+          </div>
+          <p className="hint">
+            {myVote ? `✅ ${t.youVoted} · ` : ''}
+            {votedCount}/{players.length} {t.voted}
+          </p>
+          {isHost && (
+            <button className="btn btn--secondary btn--block" disabled={busy} onClick={() => run(() => revealRound(gameCode))}>
+              🃏 {t.revealNow}
+            </button>
+          )}
+        </section>
+      )}
+
+      {phase === 'reveal' && result && (
+        <section className={`card card--reveal ${result.caught ? 'is-caught' : 'is-escaped'}`}>
+          <span className={`stamp ${result.caught ? 'stamp--caught' : 'stamp--escaped'}`}>
+            {result.caught ? `🎯 ${t.caught}` : `😈 ${t.escaped}`}
+          </span>
+          {result.odd && (
+            <div className="reveal-who">
+              <Avatar name={result.odd} size="lg" />
+              <p>
+                <bdi>
+                  <strong>{result.odd}</strong>
+                </bdi>{' '}
+                {t.wasMisCarded}
+              </p>
+            </div>
+          )}
+          <div className="reveal-words">
+            <div>
+              <span>{t.everyoneHad}</span>
+              <strong>{result.majorityWord}</strong>
+            </div>
+            <div className="reveal-words__odd">
+              <span>{t.misCardedHad}</span>
+              <strong>{result.oddWord ?? `🤫 ${t.blankCard}`}</strong>
+            </div>
+          </div>
+          {Object.keys(result.tally || {}).length === 0 && <p className="hint">{t.noVotes}</p>}
+        </section>
+      )}
+
+      {/* ---- Players / scoreboard ---- */}
+      <section className="card">
+        <div className="section-head">
+          <h2 className="subtitle">{showScores ? `🏆 ${t.scores}` : t.playersInGame}</h2>
+          <span className="count count--ok">{players.length}</span>
+        </div>
+        <PlayerList
+          players={showScores ? ranked : players}
+          host={host}
+          me={userName}
+          hostLabel={t.host}
+          youLabel={t.you}
+          scores={showScores ? scores : null}
+          ptsLabel={t.pts}
+          highlight={phase === 'reveal' ? result?.odd : null}
+          extra={(p) => (
+            <>
+              {phase === 'reveal' && result?.tally?.[p] > 0 && (
+                <span className="tag tag--votes">🗳️ {result.tally[p]}</span>
+              )}
+              {phase === 'reveal' && result?.gained?.[p] > 0 && (
+                <span className="tag tag--gain" dir="ltr">+{result.gained[p]}</span>
+              )}
+            </>
+          )}
+        />
+
+        {isHost && phase !== 'vote' && (
+          <div className="host-panel">
+            <h3 className="host-panel__title">👑 {t.hostControls}</h3>
+            <label className="field-label">
+              {t.selectCategory}
+              <select className="field" value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
+                <option value="random">🎲 {t.random}</option>
                 {categories.map((category) => (
-                  <option key={category.id} value={category.id}>{category.category}</option>
+                  <option key={category.id} value={category.id}>
+                    {category.emoji} {category.name}
+                  </option>
                 ))}
-                <option value="custom">{translations[language].custom}</option>
+                <option value="custom">✏️ {t.custom}</option>
               </select>
             </label>
             {selectedCategory === 'custom' && (
               <input
                 type="text"
-                className="comic-input"
-                placeholder={translations[language].enterCustomWords}
+                className="field"
+                placeholder={t.enterCustomWords}
+                aria-label={t.enterCustomWords}
                 value={customWords}
                 onChange={(e) => setCustomWords(e.target.value)}
               />
             )}
-            <button onClick={shuffleWords} className="comic-button-restart">{translations[language].shuffleWords}</button>
-            <button onClick={endGame} className="comic-button-end">{translations[language].endGame}</button>
+            <label className="toggle">
+              <input type="checkbox" checked={blankMode} onChange={(e) => setBlankMode(e.target.checked)} />
+              <span className="toggle__track" aria-hidden="true" />
+              <span>🤫 {t.blankMode}</span>
+            </label>
+            <button
+              onClick={() => run(() => deal(selectedCategory))}
+              className="btn btn--blue btn--block"
+              disabled={busy}
+            >
+              {phase === 'reveal' ? `▶ ${t.nextRound}` : `🔀 ${t.shuffleWords}`}
+            </button>
+            <button onClick={handleEndGame} className="btn btn--danger btn--block">{t.endGame}</button>
           </div>
         )}
-        <button onClick={exitGame} className="comic-button-exit">{translations[language].exitGame}</button>
-      </div>
+
+        <div className="actions">
+          <button onClick={exitGame} className="btn btn--danger-outline btn--block">{t.exitGame}</button>
+        </div>
+      </section>
     </div>
   );
 };

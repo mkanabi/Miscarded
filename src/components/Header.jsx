@@ -1,41 +1,33 @@
-import React, { useState, useEffect, useContext } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState, useContext, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { getDoc } from 'firebase/firestore';
 import audioManager from '../audioManager';
-import { firestore } from '../firebase';
-import { deleteDoc, doc, getDoc, updateDoc, arrayRemove } from 'firebase/firestore';
 import { LanguageContext } from '../LanguageContext';
 import translations from '../translations';
+import { clearGameStorage, endGame, gameRef, leaveGame } from '../utils/game';
 
-const Header = ({ userName, setUserName }) => {
+const Header = () => {
   const navigate = useNavigate();
+  // Header re-renders on every navigation, so these stay in step with localStorage.
   const storedGameCode = localStorage.getItem('gameCode');
   const joinedGameCode = localStorage.getItem('joinedGameCode');
   const storedUserName = localStorage.getItem('userName');
-  const [soundEnabled, setSoundEnabled] = useState(audioManager.soundEnabled);
   const { language, setLanguage } = useContext(LanguageContext);
-
-  useEffect(() => {
-    console.log("Stored user name from local storage:", storedUserName);
-  }, []);
-
-  const handleSoundToggle = () => {
-    audioManager.toggleSound();
-    setSoundEnabled(audioManager.soundEnabled);
-  };
+  // Re-render when music / effects settings change.
+  const [, setAudioVersion] = useState(0);
+  useEffect(() => audioManager.subscribe(() => setAudioVersion((v) => v + 1)), []);
+  const { musicEnabled, sfxEnabled } = audioManager;
 
   const handleEndGame = async () => {
     audioManager.playButtonClick();
-    if (storedGameCode) {
-      try {
-        const gameRef = doc(firestore, 'games', storedGameCode);
-        await deleteDoc(gameRef);
-        localStorage.removeItem('gameCode');
-        navigate('/');
-      } catch (error) {
-        console.error("Error ending game:", error);
-        localStorage.removeItem('gameCode'); // Remove the game code from local storage if the game is already deleted
-      }
+    if (!storedGameCode) return;
+    try {
+      await endGame(storedGameCode);
+    } catch (error) {
+      console.error('Error ending game:', error);
+      clearGameStorage(storedGameCode);
     }
+    navigate('/choose');
   };
 
   const handleChangeUserName = () => {
@@ -43,48 +35,43 @@ const Header = ({ userName, setUserName }) => {
     navigate('/', { state: { resetName: true } });
   };
 
-  const handleReturnToGame = async () => {
+  const handleReturnToGame = async (gameCode) => {
     audioManager.playButtonClick();
-    const gameCode = storedGameCode || joinedGameCode;
-    if (gameCode) {
-      const gameRef = doc(firestore, 'games', gameCode);
-      const gameDoc = await getDoc(gameRef);
-      if (gameDoc.exists()) {
-        const gameData = gameDoc.data();
-        if (gameData.status === 'started') {
-          navigate(`/game/${gameCode}`, { state: { userName: storedUserName } });
-        } else {
-          navigate(`/lobby/${gameCode}`, { state: { userName: storedUserName } });
-        }
-      } else {
-        console.error("Game not found. It might have been deleted.");
-        localStorage.removeItem('gameCode');
-        localStorage.removeItem('joinedGameCode');
-        setUserName(null);
+    if (!gameCode) return;
+    try {
+      const snap = await getDoc(gameRef(gameCode));
+      if (!snap.exists()) {
+        clearGameStorage(gameCode);
+        navigate('/choose');
+        return;
       }
+      const data = snap.data();
+      if (data.status === 'started') {
+        navigate(`/game/${gameCode}`);
+      } else if (gameCode === storedGameCode && data.host === storedUserName) {
+        navigate('/host');
+      } else {
+        navigate(`/lobby/${gameCode}`);
+      }
+    } catch (error) {
+      console.error('Error returning to game:', error);
     }
   };
 
   const handleLeaveGame = async () => {
     audioManager.playButtonClick();
-    if (joinedGameCode) {
-      try {
-        const gameRef = doc(firestore, 'games', joinedGameCode);
-        await updateDoc(gameRef, {
-          players: arrayRemove(userName),
-        });
-        localStorage.removeItem('joinedGameCode');
-        navigate('/');
-      } catch (error) {
-        console.error("Error leaving game:", error);
-        localStorage.removeItem('joinedGameCode'); // Remove the game code from local storage if the game is already deleted
-      }
+    if (!joinedGameCode) return;
+    try {
+      await leaveGame(joinedGameCode, storedUserName);
+    } catch (error) {
+      console.error('Error leaving game:', error);
+      clearGameStorage(joinedGameCode);
     }
+    navigate('/choose');
   };
 
   const handleLogoClick = () => {
     audioManager.playButtonClick();
-    console.log("Stored user name from local storage on logo click:", storedUserName);
     if (storedUserName) {
       navigate('/choose', { state: { userName: storedUserName } });
     } else {
@@ -92,84 +79,152 @@ const Header = ({ userName, setUserName }) => {
     }
   };
 
-  const handleLinkClick = () => {
+  const go = (path) => {
     audioManager.playButtonClick();
+    navigate(path);
   };
 
-  const handleLanguageChange = (event) => {
-    setLanguage(event.target.value);
-  };
+  const t = translations[language];
+  const inHostedGame = Boolean(storedGameCode);
+  const inJoinedGame = Boolean(joinedGameCode && joinedGameCode !== storedGameCode);
 
   return (
-    <header>
-      <div onClick={handleLogoClick} className="logo" style={{ cursor: 'pointer' }}>
-        MisCarded
-      </div>
-      <nav>
-        <div className="dropdown">
-          <button className="dropdown-button">☰</button>
-          <div className="dropdown-content">
-            <button onClick={() => { handleLinkClick(); navigate('/about'); }}>{translations[language].about}</button>
-            <button onClick={() => { handleLinkClick(); navigate('/how-to-play'); }}>{translations[language].howToPlay}</button>
-            <button onClick={() => { handleLinkClick(); navigate('/contacts'); }}>{translations[language].contacts}</button>
-          </div>
-        </div>
-        {storedUserName && (
-          <div className="dropdown">
-            <button className="dropdown-button username-button">
-              {storedUserName}
-            </button>
-            <div className="dropdown-content">
-              <button onClick={handleChangeUserName}>{translations[language].updateUserName}</button>
-              {storedGameCode && (
+    <header className="site-header">
+      <div className="site-header__inner">
+        <button type="button" className="logo" onClick={handleLogoClick}>
+          Mis<span>Carded</span>
+        </button>
+
+        <div className="header-actions">
+          <Menu label={t.about} icon="☰" ariaLabel="Menu">
+            <button onClick={() => go('/how-to-play')}>{t.howToPlay}</button>
+            <button onClick={() => go('/about')}>{t.about}</button>
+            <button onClick={() => go('/contacts')}>{t.contacts}</button>
+          </Menu>
+
+          {storedUserName && (
+            <Menu label={storedUserName} icon="👤" ariaLabel={storedUserName} wide>
+              <button onClick={handleChangeUserName}>{t.updateUserName}</button>
+              {inHostedGame && (
                 <>
-                  <button onClick={handleReturnToGame}>{translations[language].returnToGame}</button>
-                  <button onClick={handleEndGame}>{translations[language].endGame}</button>
+                  <button onClick={() => handleReturnToGame(storedGameCode)}>{t.returnToGame}</button>
+                  <button className="danger" onClick={handleEndGame}>{t.endGame}</button>
                 </>
               )}
-              {joinedGameCode && (
+              {inJoinedGame && (
                 <>
-                  <button onClick={handleReturnToGame}>{translations[language].returnToGame}</button>
-                  <button onClick={handleLeaveGame}>{translations[language].leaveGame}</button>
+                  <button onClick={() => handleReturnToGame(joinedGameCode)}>{t.returnToGame}</button>
+                  <button className="danger" onClick={handleLeaveGame}>{t.leaveGame}</button>
                 </>
               )}
-            </div>
-          </div>
-        )}
-      </nav>
-      <nav>
-        <div className="language-selector">
-          <select value={language} onChange={handleLanguageChange} className="comic-select">
-            <option value="en" style={{ fontFamily: 'Bangers, sans-serif' }}>English</option>
-            <option value="ku" style={{ fontFamily: 'UniMahanGamayZhian, sans-serif', fontWeight: 800 }}>کوردی</option>
-            <option value="ar" style={{ fontFamily: 'Lalezar-Regular, sans-serif' }}>العربية</option>
-          </select>
-        </div>
-        <div className="sound-toggle">
-          <input
-            type="checkbox"
-            id="checkboxInput"
-            checked={soundEnabled}
-            onChange={handleSoundToggle}
-          />
-          <label htmlFor="checkboxInput" className="toggleSwitch">
-            <div className="speaker">
-              <svg version="1.0" viewBox="0 0 75 75" stroke="#fff" strokeWidth="5">
-                <path d="m39,14-17,15H6V48H22l17,15z" fill="#fff" strokeLinejoin="round"></path>
-                <path d="m49,26 20,24m0-24-20,24" fill="#fff" strokeLinecap="round"></path>
-              </svg>
-            </div>
-            <div className="mute-speaker">
-              <svg xmlns="http://www.w3.org/2000/svg" version="1.0" viewBox="0 0 75 75">
-                <path d="M39.389,13.769 L22.235,28.606 L6,28.606 L6,47.699 L21.989,47.699 L39.389,62.75 L39.389,13.769z" style={{ stroke: '#fff', strokeWidth: '5', strokeLinejoin: 'round', fill: '#fff' }}></path>
-                <path d="M48,27.6a19.5,19.5 0 0 1 0,21.4M55.1,20.5a30,30 0 0 1 0,35.6M61.6,14a38.8,38.8 0 0 1 0,48.6" style={{ fill: 'none', stroke: '#fff', strokeWidth: '5', strokeLinecap: 'round' }}></path>
-              </svg>
-            </div>
+            </Menu>
+          )}
+
+          <label className="lang-select">
+            <span className="visually-hidden">{t.language}</span>
+            <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+              <option value="en">English</option>
+              <option value="ku">کوردی</option>
+              <option value="ar">العربية</option>
+            </select>
           </label>
+
+          <button
+            type="button"
+            className={`icon-button sound-button${musicEnabled ? ' is-on' : ''}`}
+            onClick={() => audioManager.toggleMusic()}
+            aria-pressed={musicEnabled}
+            aria-label={t.music}
+            title={t.music}
+          >
+            {musicEnabled ? <MusicOnIcon /> : <MusicOffIcon />}
+          </button>
+          <button
+            type="button"
+            className={`icon-button sound-button${sfxEnabled ? ' is-on' : ''}`}
+            onClick={() => audioManager.toggleSfx()}
+            aria-pressed={sfxEnabled}
+            aria-label={t.soundEffects}
+            title={t.soundEffects}
+          >
+            {sfxEnabled ? <SpeakerOnIcon /> : <SpeakerOffIcon />}
+          </button>
         </div>
-      </nav>
+      </div>
     </header>
   );
 };
+
+// Tap/click menu (hover-only menus don't work on phones). Closes on outside click, Escape or choosing an item.
+const Menu = ({ label, icon, ariaLabel, wide, children }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className={`menu${open ? ' is-open' : ''}`} ref={ref}>
+      <button
+        type="button"
+        className={`menu__trigger${wide ? ' menu__trigger--wide' : ''}`}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span aria-hidden="true">{icon}</span>
+        {wide && <span className="menu__label">{label}</span>}
+      </button>
+      {open && (
+        <div className="menu__panel" role="menu" onClick={() => setOpen(false)}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const SpeakerOnIcon = () => (
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+    <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+    <path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />
+  </svg>
+);
+
+const SpeakerOffIcon = () => (
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+    <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+    <path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+);
+
+const MusicOnIcon = () => (
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+    <path d="M9 17V5l11-2v12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinejoin="round" />
+    <circle cx="6.5" cy="17.5" r="2.5" fill="currentColor" />
+    <circle cx="17.5" cy="15.5" r="2.5" fill="currentColor" />
+  </svg>
+);
+
+const MusicOffIcon = () => (
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+    <path d="M9 17V5l11-2v12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinejoin="round" opacity="0.5" />
+    <circle cx="6.5" cy="17.5" r="2.5" fill="currentColor" opacity="0.5" />
+    <circle cx="17.5" cy="15.5" r="2.5" fill="currentColor" opacity="0.5" />
+    <path d="M3 3l18 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+  </svg>
+);
 
 export default Header;

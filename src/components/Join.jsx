@@ -1,77 +1,109 @@
-import React, { useState, useContext, useEffect } from 'react';
+import { useState, useContext, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { runTransaction } from 'firebase/firestore';
 import { firestore } from '../firebase';
-import { doc, updateDoc, getDoc, arrayUnion } from 'firebase/firestore';
 import audioManager from '../audioManager';
 import translations from '../translations';
 import { LanguageContext } from '../LanguageContext';
+import { useFlashMessage } from '../utils/useFlashMessage';
+import {
+  MAX_NAME_LENGTH,
+  MAX_PLAYERS,
+  gameRef,
+  getActiveGame,
+  normalizeGameCode,
+  normalizeName,
+} from '../utils/game';
+
+class JoinError extends Error {}
+
+// Adds the player in a transaction so two people can't grab the same name at once.
+const joinGame = (code, name) =>
+  runTransaction(firestore, async (tx) => {
+    const ref = gameRef(code);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new JoinError('gameNotFound');
+    const data = snap.data();
+    const players = data.players || [];
+    const isMine =
+      localStorage.getItem('joinedGameCode') === code || localStorage.getItem('gameCode') === code;
+
+    if (players.includes(name)) {
+      // Same device coming back (refresh / re-scan) is allowed; someone else with the name is not.
+      if (isMine && localStorage.getItem('userName') === name) return data.status;
+      throw new JoinError('nameTaken');
+    }
+    if (data.status === 'started') throw new JoinError('gameAlreadyStarted');
+    if (players.length >= MAX_PLAYERS) throw new JoinError('gameFull');
+
+    tx.update(ref, { players: [...players, name] });
+    return data.status;
+  });
 
 const Join = () => {
-  const { gameCode } = useParams();
+  const { gameCode: routeCode } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const [playerName, setPlayerName] = useState(location.state?.userName || localStorage.getItem('userName') || '');
-  const [inputPlayerName, setInputPlayerName] = useState(playerName);
-  const [inputGameCode, setInputGameCode] = useState(gameCode || '');
-  const [message, setMessage] = useState('');
+  const [inputPlayerName, setInputPlayerName] = useState(
+    location.state?.userName || localStorage.getItem('userName') || '',
+  );
+  const [inputGameCode, setInputGameCode] = useState(routeCode || '');
+  const [busy, setBusy] = useState(false);
+  const [message, flash] = useFlashMessage();
   const { language } = useContext(LanguageContext);
+  const t = translations[language];
+  const autoJoinTried = useRef(false);
 
-  useEffect(() => {
-    if (gameCode && playerName) {
-      handleJoinGame();
-    }
-  }, [gameCode, playerName]);
-
-  const handleJoinGame = async () => {
-    if (!inputPlayerName) {
-      setMessage(translations[language].enterYourName);
-      setTimeout(() => setMessage(''), 3000);
-      return;
-    }
-
-    const code = gameCode || inputGameCode;
-    if (!code) {
-      setMessage(translations[language].enterGameCode);
-      setTimeout(() => setMessage(''), 3000);
-      return;
-    }
-
-    const gameRef = doc(firestore, 'games', code);
-    const gameDoc = await getDoc(gameRef);
-
-    if (gameDoc.exists()) {
-      await updateDoc(gameRef, {
-        players: arrayUnion(inputPlayerName),
-      });
-
-      localStorage.setItem('joinedGameCode', code);
-      localStorage.setItem('userName', inputPlayerName);
-
-      navigate(`/lobby/${code}`, { state: { userName: inputPlayerName } });
-      audioManager.playGameStart();
-    } else {
+  const handleJoinGame = async (rawName, rawCode) => {
+    const name = normalizeName(rawName);
+    const code = normalizeGameCode(rawCode);
+    if (!name || !code) {
       audioManager.playFail();
-      setMessage(translations[language].gameNotFound);
-      setTimeout(() => setMessage(''), 3000);
+      flash(!name ? t.enterYourName : t.enterGameCode);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      // Already playing in a different game (hosted or joined)? Leave that one first.
+      const active = await getActiveGame(localStorage.getItem('userName'));
+      if (active && active.code !== code) throw new JoinError('alreadyInGame');
+      const status = await joinGame(code, name);
+      localStorage.setItem('joinedGameCode', code);
+      localStorage.setItem('userName', name);
+      audioManager.playGameStart();
+      navigate(status === 'started' ? `/game/${code}` : `/lobby/${code}`, { state: { userName: name } });
+    } catch (error) {
+      audioManager.playFail();
+      if (error instanceof JoinError) {
+        flash(t[error.message]);
+      } else {
+        console.error('Error joining game:', error);
+        flash(t.connectionError);
+      }
+    } finally {
+      setBusy(false);
     }
   };
+
+  // Opening a /join/:code link (e.g. from the QR code) with a saved name joins straight away.
+  useEffect(() => {
+    if (routeCode && inputPlayerName && !autoJoinTried.current) {
+      autoJoinTried.current = true;
+      handleJoinGame(inputPlayerName, routeCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeCode]);
 
   const handleSubmit = () => {
+    if (busy) return;
     audioManager.playButtonClick();
-    if (!inputPlayerName || (!inputGameCode && !gameCode)) {
+    if (!inputPlayerName.trim() || !(inputGameCode || routeCode)) {
       audioManager.playFail();
-      setMessage(translations[language].fillAllFields);
-      setTimeout(() => setMessage(''), 3000);
+      flash(t.fillAllFields);
       return;
     }
-    setPlayerName(inputPlayerName); // Update playerName only on submit
-    handleJoinGame();
-  };
-
-  const handleKeyPress = (event) => {
-    if (event.key === 'Enter') {
-      handleSubmit();
-    }
+    handleJoinGame(inputPlayerName, routeCode || inputGameCode);
   };
 
   const handleReturn = () => {
@@ -80,32 +112,53 @@ const Join = () => {
   };
 
   return (
-    <div className="join">
-      {message && <p className="message">{message}</p>}
-      <div className="container">
-        <h2>{translations[language].joinGame}</h2>
-        {!gameCode && (
+    <div className="page">
+      {message && <p className="message" role="status">{message}</p>}
+      <section className="card">
+        <h1 className="title">{t.joinGame}</h1>
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSubmit();
+          }}
+        >
+          {routeCode ? (
+            <p className="code-badge code-badge--small" dir="ltr">{routeCode.toLowerCase()}</p>
+          ) : (
+            <input
+              type="text"
+              className="field field--code"
+              placeholder={t.enterGameCode}
+              aria-label={t.enterGameCode}
+              value={inputGameCode}
+              maxLength={12}
+              dir="ltr"
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setInputGameCode(e.target.value)}
+            />
+          )}
           <input
             type="text"
-            placeholder={translations[language].enterGameCode}
-            className="game-code-input"
-            value={inputGameCode}
-            onChange={(e) => setInputGameCode(e.target.value)}
-            onKeyPress={handleKeyPress}
+            className="field"
+            placeholder={t.enterYourName}
+            aria-label={t.enterYourName}
+            value={inputPlayerName}
+            maxLength={MAX_NAME_LENGTH}
+            autoComplete="nickname"
+            onChange={(e) => setInputPlayerName(e.target.value)}
           />
-        )}
-        <input
-          type="text"
-          placeholder={translations[language].enterYourName}
-          value={inputPlayerName}
-          onChange={(e) => setInputPlayerName(e.target.value)}
-          onKeyPress={handleKeyPress}
-        />
-        <div className="button-container">
-          <button className="comic-button" onClick={handleSubmit}>{translations[language].joinGame}</button>
-          <button className="comic-button return-button" onClick={handleReturn}>{translations[language].return}</button>
-        </div>
-      </div>
+          <button type="submit" className="btn btn--primary btn--block" disabled={busy}>
+            {busy ? '…' : t.joinGame}
+          </button>
+          <button type="button" className="btn btn--neutral btn--block" onClick={handleReturn}>
+            {t.return}
+          </button>
+        </form>
+      </section>
     </div>
   );
 };

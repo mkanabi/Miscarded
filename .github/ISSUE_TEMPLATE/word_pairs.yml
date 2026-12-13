@@ -1,0 +1,31 @@
+name: Word pair suggestion
+description: Suggest new word pairs or a new category. No code needed.
+labels: [words]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A good pair is **close but different**, like *Coffee / Tea* or *Lion / Tiger*. The MisCarded shouldn't spot the difference after one clue.
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      multiple: true
+      options: [English, Kurdish (Sorani), Arabic]
+    validations:
+      required: true
+  - type: input
+    id: category
+    attributes:
+      label: Category
+      placeholder: e.g. Food & Drink, or a new category name
+  - type: textarea
+    id: pairs
+    attributes:
+      label: Pairs
+      description: One pair per line.
+      placeholder: |
+        Coffee / Tea
+        Pizza / Burger
+    validations:
+      required: true

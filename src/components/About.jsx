@@ -1,15 +1,18 @@
 // src/components/About.jsx
-import React, { useContext } from 'react';
+import { useContext } from 'react';
 import translations from '../translations';
 import { LanguageContext } from '../LanguageContext';
 
 const About = () => {
   const { language } = useContext(LanguageContext);
+  const t = translations[language];
 
   return (
-    <div className="container">
-      <h2>{translations[language].about}</h2>
-      <p>{translations[language].aboutDescription}</p>
+    <div className="page">
+      <section className="card card--text">
+        <h1 className="title">{t.about}</h1>
+        <p className="prose">{t.aboutDescription}</p>
+      </section>
     </div>
   );
 };
