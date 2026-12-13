@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// The game has no sign-in, so these rules can't tie a player to a device.
+// They do lock the word lists to read-only and keep game documents in the
+// shape the app expects (bounded size, known fields only).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Legacy word lists (the app now ships its word pairs in src/data/words).
+    match /categories/{id}          { allow read: if true; allow write: if false; }
+    match /arabic_categories/{id}   { allow read: if true; allow write: if false; }
+    match /kurdish_categories/{id}  { allow read: if true; allow write: if false; }
+
+    match /games/{code} {
+      function validGame(d) {
+        return d.keys().hasOnly(['host', 'players', 'status', 'words', 'round', 'event',
+                                 'createdAt', 'expireAt', 'usedWords', 'phase', 'starter',
+                                 'category', 'blank', 'votes', 'scores', 'result', 'usedPairs'])
+          && d.host is string && d.host.size() > 0 && d.host.size() <= 20
+          && d.players is list && d.players.size() >= 1 && d.players.size() <= 20
+          && d.host in d.players
+          && d.status in ['waiting', 'started', 'ended']
+          && (!('words' in d) || (d.words is list && d.words.size() <= 20))
+          && (!('votes' in d) || (d.votes is map && d.votes.size() <= 20))
+          && (!('usedPairs' in d) || (d.usedPairs is list && d.usedPairs.size() <= 300));
+      }
+
+      allow get: if true;
+      allow list: if false;
+      allow create: if code.size() >= 4 && code.size() <= 12
+                    && validGame(request.resource.data)
+                    && request.resource.data.players.size() == 1;
+      allow update: if validGame(request.resource.data)
+                    && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if true;
+    }
+  }
+}

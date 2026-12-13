@@ -1,20 +1,39 @@
 {
-  "homepage": "https://miscarded.vercel.app",
   "name": "miscarded",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "A multiplayer party word game: everyone gets the same secret word except one player. Find the MisCarded! English, Kurdish and Arabic.",
+  "author": "Mohammed Kanabi",
+  "homepage": "https://miscarded.web.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mkanabi/Miscarded.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mkanabi/Miscarded/issues"
+  },
+  "keywords": [
+    "party-game",
+    "word-game",
+    "multiplayer",
+    "social-deduction",
+    "react",
+    "vite",
+    "firebase",
+    "kurdish",
+    "arabic"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
+    "lint": "eslint . --ext js,jsx,mjs --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "predeploy": "npm run build",
-    "deploy": "gh-pages -d build"
+    "deploy": "npm run build && firebase deploy --only hosting",
+    "deploy:rules": "firebase deploy --only firestore:rules"
   },
   "dependencies": {
     "firebase": "^10.12.4",
-    "firebase-admin": "^12.2.0",
     "qrcode.react": "^3.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -28,7 +47,9 @@
     "eslint-plugin-react": "^7.34.3",
     "eslint-plugin-react-hooks": "^4.6.2",
     "eslint-plugin-react-refresh": "^0.4.7",
-    "gh-pages": "^6.1.1",
     "vite": "^5.3.4"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

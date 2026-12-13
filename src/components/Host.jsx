@@ -1,98 +1,141 @@
-import React, { useState, useEffect, useRef, useContext } from 'react';
-import { firestore } from '../firebase';
-import { doc, setDoc, deleteDoc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { useState, useEffect, useContext } from 'react';
+import { setDoc, onSnapshot, updateDoc, Timestamp } from 'firebase/firestore';
 import { useNavigate, useLocation } from 'react-router-dom';
 import QRCode from 'qrcode.react';
 import audioManager from '../audioManager';
 import translations from '../translations';
 import { LanguageContext } from '../LanguageContext';
+import { useFlashMessage } from '../utils/useFlashMessage';
+import PlayerList from './PlayerList';
+import { MIN_PLAYERS, endGame, gameRef, generateGameCode, getActiveGame } from '../utils/game';
+
+const GAME_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Shared across mounts so React StrictMode's double effect doesn't create two games.
+let pendingCreation = null;
+
+const createGame = async (userName) => {
+  const code = generateGameCode();
+  await setDoc(gameRef(code), {
+    host: userName,
+    players: [userName],
+    status: 'waiting',
+    words: [],
+    round: 0,
+    createdAt: Timestamp.now(),
+    // Enable a Firestore TTL policy on `expireAt` to auto-delete abandoned games.
+    expireAt: Timestamp.fromMillis(Date.now() + GAME_TTL_MS),
+  });
+  localStorage.setItem('gameCode', code);
+  return code;
+};
+
+const getOrCreateGame = async (userName) => {
+  const active = await getActiveGame(userName);
+  if (active) {
+    // Already hosting this one: reuse it.
+    if (active.isHost && active.code === localStorage.getItem('gameCode')) {
+      return { code: active.code, status: active.data.status };
+    }
+    // Playing in someone else's game: must leave it before hosting.
+    return { elsewhere: active };
+  }
+  if (!pendingCreation) {
+    pendingCreation = createGame(userName).finally(() => {
+      pendingCreation = null;
+    });
+  }
+  return { code: await pendingCreation, status: 'waiting' };
+};
 
 const Host = () => {
   const location = useLocation();
   const userName = location.state?.userName || localStorage.getItem('userName');
   const [gameCode, setGameCode] = useState('');
   const [players, setPlayers] = useState([userName]);
-  const [message, setMessage] = useState('');
+  const [message, flash] = useFlashMessage();
   const navigate = useNavigate();
-  const gameCreated = useRef(false); // to track if the game has been created
   const { language } = useContext(LanguageContext);
+  const t = translations[language];
+
+  // Background music plays only while waiting in the lobby.
+  useEffect(() => {
+    audioManager.enterLobby();
+    return () => audioManager.leaveLobby();
+  }, []);
 
   useEffect(() => {
-    const storedGameCode = localStorage.getItem('gameCode');
-    if (storedGameCode) {
-      setGameCode(storedGameCode);
-      const gameRef = doc(firestore, 'games', storedGameCode);
-      const unsubscribe = onSnapshot(gameRef, (doc) => {
-        if (doc.exists()) {
-          setPlayers(doc.data().players);
-        }
-      });
-      gameCreated.current = true;
-      return () => unsubscribe();
-    } else if (!gameCreated.current) {
-      const code = Math.random().toString(36).substring(2, 8);
-      setGameCode(code);
-      localStorage.setItem('gameCode', code);
-
-      const createGame = async () => {
-        try {
-          await setDoc(doc(firestore, 'games', code), {
-            host: userName,
-            players: [userName],
-            status: 'waiting',
-            words: [],
-            usedWords: [], // Initialize used words array
-          });
-
-          const gameRef = doc(firestore, 'games', code);
-          const unsubscribe = onSnapshot(gameRef, (doc) => {
-            if (doc.exists()) {
-              setPlayers(doc.data().players);
-            }
-          });
-
-          gameCreated.current = true; // set the flag to true after game creation
-          return () => unsubscribe();
-        } catch (error) {
-          console.error('Error creating game:', error);
-        }
-      };
-
-      createGame().catch(console.error);
-    } else {
-      console.log('Game already created, skipping creation.');
+    if (!userName) {
+      navigate('/');
+      return undefined;
     }
-  }, [userName]);
+
+    let cancelled = false;
+    let unsubscribe = null;
+
+    getOrCreateGame(userName)
+      .then(({ code, status, elsewhere }) => {
+        if (cancelled) return;
+        if (elsewhere) {
+          navigate('/choose', { replace: true });
+          return;
+        }
+        if (status === 'started') {
+          navigate(`/game/${code}`);
+          return;
+        }
+        setGameCode(code);
+        let lastCount = null;
+        unsubscribe = onSnapshot(gameRef(code), (snap) => {
+          if (!snap.exists()) return;
+          const list = snap.data().players || [];
+          audioManager.playersChanged(lastCount, list.length);
+          lastCount = list.length;
+          setPlayers(list);
+        });
+      })
+      .catch((error) => {
+        console.error('Error creating game:', error);
+        if (!cancelled) flash(t.connectionError);
+      });
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userName, navigate]);
 
   const startGame = async () => {
     audioManager.playButtonClick();
-    if (players.length < 3) {
+    if (players.length < MIN_PLAYERS) {
       audioManager.playFail();
-      setMessage(translations[language].needPlayers);
-      setTimeout(() => setMessage(''), 3000); // Clear message after 3 seconds
+      flash(t.needPlayers);
       return;
     }
 
     try {
-      await updateDoc(doc(firestore, 'games', gameCode), {
+      await updateDoc(gameRef(gameCode), {
         status: 'started',
-        message: translations[language].gameStartedByHost || '',
+        words: [],
+        event: { type: 'started', at: Date.now() },
       });
       navigate(`/game/${gameCode}`);
       audioManager.playGameStart();
     } catch (error) {
       console.error('Error starting game:', error);
-      setMessage(translations[language].startGameError);
-      setTimeout(() => setMessage(''), 3000);
+      flash(t.startGameError);
     }
   };
 
   const exitGame = async () => {
     audioManager.playButtonClick();
-    const gameRef = doc(firestore, 'games', gameCode);
-    await deleteDoc(gameRef);
-    localStorage.removeItem('gameCode');
-    navigate('/choose');
+    try {
+      if (gameCode) await endGame(gameCode);
+    } catch (error) {
+      console.error('Error ending game:', error);
+    }
+    navigate('/choose', { state: { userName } });
   };
 
   const handleReturn = () => {
@@ -100,24 +143,55 @@ const Host = () => {
     navigate('/choose', { state: { userName } });
   };
 
+  const joinUrl = gameCode ? `${window.location.origin}/join/${gameCode}` : '';
+  const enough = players.length >= MIN_PLAYERS;
+
+  const copyLink = async () => {
+    audioManager.playButtonClick();
+    try {
+      if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
+        await navigator.share({ title: 'MisCarded', url: joinUrl });
+        return;
+      }
+      await navigator.clipboard.writeText(joinUrl);
+      flash(t.linkCopied);
+    } catch {
+      /* user cancelled share / clipboard blocked */
+    }
+  };
+
   return (
-    <div className="host">
-      {message && <p className="message">{message}</p>}
-      <div className="container">
-        <h2>{translations[language].gameCode}: <gamecode>{gameCode}</gamecode></h2>
-        <QRCode value={`${window.location.origin}/join/${gameCode}`} />
-        <h3>{translations[language].players}:</h3>
-        <ol className="players-list">
-          {players.map((player, index) => (
-            <li key={index}>{player}</li>
-          ))}
-        </ol>
-        <div className="button-container">
-          <button className="comic-button" onClick={startGame}>{translations[language].startGame}</button>
-          <button className="comic-button" onClick={exitGame}>{translations[language].exitGame}</button>
-          <button className="comic-button return-button" onClick={handleReturn}>{translations[language].return}</button>
+    <div className="page">
+      {message && <p className="message" role="status">{message}</p>}
+      <section className="card">
+        <p className="eyebrow">{t.gameCode}</p>
+        <p className="code-badge" dir="ltr">{gameCode || '· · · · ·'}</p>
+
+        <div className="qr-frame">
+          {joinUrl ? <QRCode value={joinUrl} size={150} aria-label={t.scanToJoin} /> : <div className="qr-placeholder" />}
         </div>
-      </div>
+        <p className="hint">{t.scanToJoin}</p>
+        <button className="btn btn--ghost btn--small" onClick={copyLink} disabled={!joinUrl}>
+          🔗 {t.copyLink}
+        </button>
+
+        <div className="section-head">
+          <h2 className="subtitle">{t.players}</h2>
+          <span className={`count${enough ? ' count--ok' : ''}`}>{players.length}/{MIN_PLAYERS}+</span>
+        </div>
+        <PlayerList players={players} host={userName} me={userName} hostLabel={t.host} youLabel={t.you} />
+        {!enough && <p className="hint">{t.needPlayers}</p>}
+
+        <div className="actions">
+          <button className="btn btn--primary btn--block" onClick={startGame} disabled={!gameCode}>
+            ▶ {t.startGame}
+          </button>
+          <div className="actions__row">
+            <button className="btn btn--neutral" onClick={handleReturn}>{t.return}</button>
+            <button className="btn btn--danger-outline" onClick={exitGame}>{t.exitGame}</button>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };
