@@ -1,7 +1,7 @@
 import { useState, useEffect, useContext } from 'react';
 import { setDoc, onSnapshot, updateDoc, Timestamp } from 'firebase/firestore';
 import { useNavigate, useLocation } from 'react-router-dom';
-import QRCode from 'qrcode.react';
+import { QRCodeCanvas } from 'qrcode.react';
 import audioManager from '../audioManager';
 import translations from '../translations';
 import { LanguageContext } from '../LanguageContext';
@@ -168,7 +168,7 @@ const Host = () => {
         <p className="code-badge" dir="ltr">{gameCode || '· · · · ·'}</p>
 
         <div className="qr-frame">
-          {joinUrl ? <QRCode value={joinUrl} size={150} aria-label={t.scanToJoin} /> : <div className="qr-placeholder" />}
+          {joinUrl ? <QRCodeCanvas value={joinUrl} size={150} aria-label={t.scanToJoin} /> : <div className="qr-placeholder" />}
         </div>
         <p className="hint">{t.scanToJoin}</p>
         <button className="btn btn--ghost btn--small" onClick={copyLink} disabled={!joinUrl}>
