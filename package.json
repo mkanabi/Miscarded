@@ -1,7 +1,7 @@
 {
   "name": "miscarded",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "A multiplayer party word game: everyone gets the same secret word except one player. Find the MisCarded! English, Kurdish and Arabic.",
   "author": "Mohammed Kanabi",
   "homepage": "https://miscarded.web.app",

@@ -7,7 +7,7 @@
 **A party word game for 3 to 20 friends in one room. Everyone gets the same secret word except one player. Find them.**
 
 [![CI](https://github.com/mkanabi/Miscarded/actions/workflows/node.js.yml/badge.svg)](https://github.com/mkanabi/Miscarded/actions/workflows/node.js.yml)
-![Version](https://img.shields.io/badge/version-1.0.0-ffc93c)
+![Version](https://img.shields.io/badge/version-2.0.0-ffc93c)
 ![Languages](https://img.shields.io/badge/languages-English%20%C2%B7%20%DA%A9%D9%88%D8%B1%D8%AF%DB%8C%20%C2%B7%20%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-5b3cc4)
 ![React](https://img.shields.io/badge/React-18-61dafb?logo=react&logoColor=white)
 ![Firebase](https://img.shields.io/badge/Firebase-Firestore-ffca28?logo=firebase&logoColor=black)

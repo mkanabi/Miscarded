@@ -4,6 +4,32 @@ All notable changes to MisCarded are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-17
+
+A major update of everything MisCarded is built on, so it stays fast, secure and easy to work on. The game plays the same as in 1.0.
+
+### Changed
+
+- **React 19 and React Router 7.** The app now runs on the latest React and React Router.
+- **Firebase 13** for the live game data.
+- **Vite 8** for faster builds, with code split into smaller chunks.
+- **ESLint 9** with the new flat config (`eslint.config.js`).
+- QR codes use `qrcode.react` 4.
+- Node.js 20.19 or newer (or 22.12 or newer) is now required to build the app.
+- GitHub Actions updated to `actions/checkout` and `actions/setup-node` v7.
+
+### Fixed
+
+- `npm ci` failed on a fresh install because of mismatched dependency versions.
+
+### Security
+
+- Updated dependencies so no vulnerable versions of `undici`, `@grpc/grpc-js`, `vite`, `esbuild`, `glob` or `semver` are installed.
+
+### Added
+
+- MIT license.
+
 ## [1.0.0] - 2026-12-13
 
 The first full release. MisCarded has been rebuilt from the ground up, with a new look, a complete round of play from clue to vote to reveal, and a large set of fixes that make it reliable at a real party.
@@ -49,4 +75,5 @@ The first full release. MisCarded has been rebuilt from the ground up, with a ne
 - Updated dependencies to patched versions, including `websocket-driver` 0.8.3 (CVE-2026-144303), Firebase 10.14 and React Router 6.30.
 - Removed unused server-side tooling and hardened `.gitignore` so private keys can't be committed.
 
-[1.0.0]: https://github.com/mkanabi/Miscarded/releases/tag/v1.0.0
+[2.0.0]: https://github.com/mkanabi/Miscarded/releases/tag/v2.0.0
+[1.0.0]: https://github.com/mkanabi/Miscarded/releases/tag/v1.0
